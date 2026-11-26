@@ -5,7 +5,7 @@
 一个能用自然语言提问的地铁站分析工具。你问「哪个站更像居住区」，
 它会自己决定查哪张表、算哪个指标，然后给出一份带数据依据的分析。
 
-技术栈：Python + 大模型 API（DeepSeek）+ Function Calling + ReAct 循环 + pandas。
+技术栈：Python + 大模型 API（DeepSeek）+ Function Calling + ReAct 循环 + pandas + SQLite。
 
 ## 为什么做这个
 
@@ -48,6 +48,7 @@ python metro_agent.py
 | `get_station_profile` | **站点完整画像**：客流、户数、客流/户数比、功能判读 |
 | `get_station_info` | 单站客流、线路、所属区 |
 | `get_community_stats` | 站点周边小区数、总户数、均价、最近距离 |
+| `query_db` | **执行 SQL 查询**（Text-to-SQL，只允许 SELECT） |
 | `get_time` / `get_weather` | 演示用的假数据工具 |
 
 ## 一次真实运行
@@ -101,6 +102,65 @@ python metro_agent.py
 因为实测发现，同一份数据、同一个问题，模型会自己发明不同的算法
 （有的除以户数，有的假设"3 人/户"再除），三次运行得到三个不同答案。
 把指标固化进工具后，结论变得可复现。
+
+### 交叉验证：平均户数也是反向的
+
+按「每个小区平均户数」排序，结果和客流排序完全反向：
+
+| 站点 | 平均户数/小区 | 日均客流 |
+|---|---|---|
+| 市桥 | 3900 | 31000（最低） |
+| 番禺广场 | 3500 | 45000 |
+| 洛溪 | 2425 | 39000 |
+| 汉溪长隆 | 2350 | 58000 |
+| 车陂南 | 2050 | 86000 |
+| 昌岗 | 2033 | 74000 |
+| 珠江新城 | 1967 | 205000 |
+| 客村 | 1650 | 118000 |
+| 东晓南 | 1600 | 62000 |
+| 体育西路 | **610** | **812000（最高）** |
+
+**这是第三个独立证据** —— 前两个是「总户数」和「客流/户数比」。
+
+## Text-to-SQL：让 Agent 自己写查询
+
+固定的工具只能回答固定的问题。加了 `query_db` 之后，Agent 会自己写 SQL。
+
+**问：按区统计，天河区、海珠区、番禺区各自的小区总户数是多少？**
+
+模型生成的 SQL：
+
+```sql
+SELECT s.所属区 AS 区, SUM(c.户数) AS 小区总户数
+FROM communities c
+JOIN stations s ON c.所属站点 = s.站点
+WHERE s.所属区 IN ('天河区','海珠区','番禺区')
+GROUP BY s.所属区
+ORDER BY s.所属区;
+```
+
+结果：天河区 15320、海珠区 17500、番禺区 40100（合计 **72920** = 全部户数，一行没漏也没重复）。
+
+**能写对的前提**：工具的 `description` 里列出了两张表的完整字段名。
+不写 schema，模型会瞎猜列名（比如 `SELECT station_name FROM ...`），然后报 `no such column`。
+
+### 安全边界：不让模型随便执行
+
+模型能写 SQL，也就能写 `DROP TABLE`。所以 `query_db` 有两道防线：
+
+| 防线 | 规则 |
+|---|---|
+| **白名单** | 语句必须以 `SELECT` 开头 |
+| **黑名单** | 出现 `DROP` / `DELETE` / `UPDATE` / `INSERT` / `ALTER` / `CREATE` / `REPLACE` / `TRUNCATE` 直接拒绝 |
+
+另外还有三道保障：SQL 语法错不崩（`try/except` 转成错误信息）、结果最多返回 50 行、空结果明确提示。
+
+**为什么两道防线都要**：
+
+- 白名单挡 `DROP TABLE stations`（不以 SELECT 开头）
+- 黑名单挡 `SELECT * FROM stations; DROP TABLE stations;`（以 SELECT 开头，但藏了 DROP）
+
+只测第一条会误以为"都拦住了" —— 实际上只是宽的那条挡住了窄的那条，黑名单根本没被验证过。
 
 ## 数据
 

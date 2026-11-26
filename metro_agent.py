@@ -2,6 +2,7 @@
 from openai import OpenAI
 import json
 import pandas as pd
+import sqlite3
 
 # ========== 1. 配置 ==========
 MODEL = "deepseek-flash"
@@ -9,8 +10,53 @@ MAX_TOKENS = 1500
 MAX_ITER = 5
 STATIONS_CSV = "data/stations.csv"
 COMMUNITIES_CSV = "data/communities.csv"
-
+DB_PATH= "data/metro.db"
 # ========== 2. 工具实现 ==========
+# 只允许以 SELECT 开头
+ALLOWER_PREFIX = "SELECT"
+
+# 出现这些词就拒绝（防误操作和恶意）
+FORBIDDEN = ["DROP","DELETE","UPDATE","INSERT","ALTER","CREATE","REPLACE","TRUNCATE"]
+
+# 最多50行
+MAX_ROWS=50
+
+def query_db(sql):
+    """执行一条 SELECT 查询，返回结果表格的文本。不安全的语句一律拒绝。"""
+    s=sql.strip()
+
+    # 白名单
+    if not s.upper().startswith(ALLOWER_PREFIX):
+        return "错误：只允许执行 SELECT 查询。"
+
+    # 黑名单
+    upper = s.upper()
+    for bad in FORBIDDEN:
+        if bad in upper:
+            return f"错误：语句中包含被禁止的关键字 {bad},拒绝执行。"
+
+    # 执行+异常处理
+    conn=sqlite3.connect(DB_PATH)
+    try:
+        df = pd.read_sql(sql,conn)
+    except Exception as e:
+        return f"SQL 执行失败：{e}"
+    finally:
+        conn.close()
+
+    # 空结果
+    if df.empty:
+        return "查询结果为空"
+
+    # 行数上限
+    if len(df)>MAX_ROWS:
+        df=df.head(MAX_ROWS)
+        提示 = f"(结果超过{MAX_ROWS})行，只显示前{MAX_ROWS}行）"
+    else:
+        提示 = ""
+
+    # 转成文本表格
+    return df.to_string(index=False)+"\n"+提示
 def get_community_stats(station):
     df=pd.read_csv(COMMUNITIES_CSV)
     key=station.strip().removesuffix("站")
@@ -151,6 +197,19 @@ TOOLS=[
                 "additionalProperties":False
             }
         }
+    },
+    {
+        "type": "function",
+        "function":{
+            "name":"query_db",
+            "description":"执行一条 SQLite 查询语句（只允许 SELECT）。数据库有两张表：stations(站点, 线路, 所属区, 日均客流) 和 communities(小区, 所属站点, 直线距离m, 户数, 挂牌均价)。当需要聚合统计、跨表关联、或现有工具无法回答的问题时使用。",
+            "parameters":{
+                "type":"object",
+                "properties":{"sql":{"type":"string"}},
+                "required":["sql"],
+                "additionalProperties":False
+            }
+        }
     }
 
 ]
@@ -169,6 +228,8 @@ def execute_tool(name,args):
             result = get_community_stats(args["station"])
         elif name == "get_station_profile":
             result = get_station_profile(args["station"])
+        elif name == "query_db":
+            result = query_db(args["sql"])
         else:
             result = f"错误：不支持的工具{name}"
     except Exception as e:
@@ -216,5 +277,5 @@ def run_agent(question,verbose=True):
 
 # ========== 6. 入口 ==========
 if __name__ == "__main__":
-    answer = run_agent("番禺广场站和体育西路站，哪个更像居住区？")
+    answer = run_agent("按区统计，天河区、海珠区、番禺区各自的小区总户数是多少？")
     print(f"\n✅ 最终答案：{answer}")
