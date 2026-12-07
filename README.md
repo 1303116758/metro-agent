@@ -5,7 +5,7 @@
 一个能用自然语言提问的地铁站分析工具。你问「哪个站更像居住区」，
 它会自己决定查哪张表、算哪个指标，然后给出一份带数据依据的分析。
 
-技术栈：Python + 大模型 API（DeepSeek）+ Function Calling + ReAct 循环 + pandas + SQLite。
+技术栈：Python + 大模型 API（DeepSeek）+ Function Calling + ReAct 循环 + pandas + SQLite + FastAPI。
 
 ## 为什么做这个
 
@@ -22,7 +22,12 @@
 
 ```bash
 pip install -r requirements.txt
+
+# 方式一：命令行（跑一次，打印结果就退出）
 python metro_agent.py
+
+# 方式二：启动 HTTP 服务（一直运行，等请求）
+python -m uvicorn main:app --reload
 ```
 
 需要设置环境变量 `OPENAI_API_KEY`（DeepSeek 的 key）。
@@ -162,6 +167,60 @@ ORDER BY s.所属区;
 
 只测第一条会误以为"都拦住了" —— 实际上只是宽的那条挡住了窄的那条，黑名单根本没被验证过。
 
+## HTTP 接口：把 Agent 变成服务
+
+命令行只能在本地跑，别人用不了。`main.py` 用 FastAPI 把 Agent 包成了 HTTP 接口。
+
+```bash
+python -m uvicorn main:app --reload
+```
+
+启动后打开 `http://127.0.0.1:8000/docs` —— FastAPI 会自动生成可交互的接口文档，点 `Try it out` 就能直接测试，不用写客户端代码。
+
+### 接口清单
+
+| 方法     | 路径       | 说明            |
+| ------ | -------- | ------------- |
+| `GET`  | `/hello` | 健康检查          |
+| `POST` | `/ask`   | 提交一个问题，返回分析结果 |
+| `GET`  | `/`      | 自动跳转到 `/docs` |
+
+### 调用示例
+
+```bash
+curl -X POST http://127.0.0.1:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "番禺广场站和体育西路站，哪个更像居住区？"}'
+```
+
+返回：
+
+```json
+{
+  "question": "番禺广场站和体育西路站，哪个更像居住区？",
+  "answer": "**番禺广场站明显更像居住区。** ..."
+}
+```
+
+### 两个设计决定
+
+**① 请求体用 `BaseModel` 定义**
+
+```python
+class AskRequest(BaseModel):
+    question: str
+```
+
+传入的 JSON 会被自动解析和校验。缺 `question` 字段时自动返回 422，不用手写检查。
+
+**② 接口里必须 `verbose=False`**
+
+```python
+answer = run_agent(req.question, verbose=False)
+```
+
+`verbose` 控制是否打印每一步的 trace。HTTP 接口必须关掉 —— 用户只要答案，调试日志留在服务端终端就够了。
+
 ## 数据
 
 | 文件 | 内容 | 规模 |
@@ -177,3 +236,6 @@ ORDER BY s.所属区;
 - 只有住宅数据，没有写字楼、商业面积 → 无法直接算"就业岗位数"
 - 客流是日均总量，没有分时段数据 → 无法验证早晚高峰方向
 - 「客流/户数」比值的阈值是根据常识设定的，未经统计检验
+- **`/ask` 接口返回的是 markdown 字符串**（模型的原始输出）。前端要显示表格需要 markdown 渲染；如果要给程序消费，应改成结构化 JSON
+- **没有做输入长度限制** → 超长问题会消耗大量 token
+- 单进程、无并发控制，不适合直接上生产
