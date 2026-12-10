@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 运行时产出的报告（每次跑都会生成新的）
+report/
+
+# 数据库（由 db_setup.py 从 CSV 生成，可复现）
+# data/metro.db
+
+# 环境与密钥
+.env
+*.key
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store

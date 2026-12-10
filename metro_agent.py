@@ -3,14 +3,18 @@ from openai import OpenAI
 import json
 import pandas as pd
 import sqlite3
+import os
+from datetime import datetime
 
 # ========== 1. 配置 ==========
 MODEL = "deepseek-flash"
-MAX_TOKENS = 1500
+MAX_TOKENS = 4000
 MAX_ITER = 5
 STATIONS_CSV = "data/stations.csv"
 COMMUNITIES_CSV = "data/communities.csv"
 DB_PATH= "data/metro.db"
+
+
 # ========== 2. 工具实现 ==========
 # 只允许以 SELECT 开头
 ALLOWER_PREFIX = "SELECT"
@@ -20,6 +24,23 @@ FORBIDDEN = ["DROP","DELETE","UPDATE","INSERT","ALTER","CREATE","REPLACE","TRUNC
 
 # 最多50行
 MAX_ROWS=50
+
+def save_report(question,answer):
+    """把一次分析保存成 Markdown 文件，返回保存路径。"""
+    # ① 目录不存在就建（exist_ok=True 避免"已存在"报错）
+    os.makedirs("report",exist_ok=True)
+
+    #② 文件名只用时间戳，不掺任何外部输入
+    ts=datetime.now().strftime("%Y%m%d%H%M%S_%f") # 精确到微秒，避免同秒覆盖
+    路径=f"report/{ts}.md"
+
+    # ③ 写文件，必须指定 UTF-8
+    with open(路径,"w",encoding="utf-8") as f:
+        f.write(f"# {question}\n\n{answer}\n")
+
+    return f"已保存，文件名：{路径}"
+
+
 
 def query_db(sql):
     """执行一条 SELECT 查询，返回结果表格的文本。不安全的语句一律拒绝。"""
@@ -57,6 +78,7 @@ def query_db(sql):
 
     # 转成文本表格
     return df.to_string(index=False)+"\n"+提示
+
 def get_community_stats(station):
     df=pd.read_csv(COMMUNITIES_CSV)
     key=station.strip().removesuffix("站")
@@ -210,6 +232,24 @@ TOOLS=[
                 "additionalProperties":False
             }
         }
+    },
+    {
+        "type": "function",
+        "function":{
+            "name":"save_report",
+            "description":("把一次分析结果保存成Markdown文件，返回保存路径"
+            "只在用户明确要求'保存'、'导出'、'生成报告文件'时使用"
+            "不用主动调用"),
+            "parameters":{
+                "type":"object",
+                "properties":{
+                    "question":{"type":"string","description":"这次分析的问题"},
+                    "answer":{"type":"string","description":"要保存的分析内容"},
+                },
+                "required":["question","answer"],
+                "additionalProperties":False
+            }
+        }
     }
 
 ]
@@ -230,6 +270,8 @@ def execute_tool(name,args):
             result = get_station_profile(args["station"])
         elif name == "query_db":
             result = query_db(args["sql"])
+        elif name == "save_report":
+            result = save_report(args["question"],args["answer"])
         else:
             result = f"错误：不支持的工具{name}"
     except Exception as e:
@@ -262,7 +304,17 @@ def run_agent(question,verbose=True):
 
         for ct in msg.tool_calls:
             name = ct.function.name
-            args = json.loads(ct.function.arguments)
+            try:
+                args = json.loads(ct.function.arguments)
+            except json.JSONDecodeError as e:
+                result = f"工具参数解析失败（可能是输出被截断）：{e}"
+                print(f"  ⚠️ {name} 参数解析失败：{e}")
+                messages.append({  # ⚠️ 关键：即使失败也要回填
+                    "role": "tool",
+                    "tool_call_id": ct.id,
+                    "content": result,
+                })
+                continue
             result = execute_tool(name, args)
             if verbose:
                 print(f"  调用 {name}({args})")
@@ -277,5 +329,5 @@ def run_agent(question,verbose=True):
 
 # ========== 6. 入口 ==========
 if __name__ == "__main__":
-    answer = run_agent("按区统计，天河区、海珠区、番禺区各自的小区总户数是多少？")
+    answer = run_agent("番禺广场站和体育西路站，哪个更像居住区？先分析，然后把结果保存成报告文件。")
     print(f"\n✅ 最终答案：{answer}")
